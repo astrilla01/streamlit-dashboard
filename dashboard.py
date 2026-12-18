@@ -6,13 +6,11 @@ from datetime import date
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-# 宽屏布局，让左右并排更明显
 st.set_page_config(layout="wide")
 
 
 @st.cache_data(ttl=60)
 def fetch_realtime_gold():
-    """拉取 Au99.99 当日分时实时价格。"""
     df = ak.spot_realtime_sge(symbol="Au99.99")
     df = df[["时间", "现价", "更新时间"]].copy()
     df["时间"] = pd.to_datetime(df["时间"], format="%H:%M:%S").dt.time
@@ -23,7 +21,6 @@ def fetch_realtime_gold():
 
 @st.cache_data(ttl="1d")
 def fetch_gold_hist():
-    """拉取并合并全量 Au99.99 数据，返回完整 DataFrame。"""
     df_hist = ak.spot_sge_report_js()
     hist = df_hist[df_hist["商品"] == "Au99.99"].copy()
     hist["日期"] = pd.to_datetime(hist["日期"])
@@ -44,7 +41,6 @@ def fetch_gold_hist():
 
 @st.cache_data(ttl="1d")
 def fetch_hs300_data():
-    """拉取沪深300历史日线数据。"""
     df = ak.index_zh_daily_sina(symbol="sh000300")
     df["date"] = pd.to_datetime(df["date"])
     df = df[["date", "close", "volume"]].dropna()
@@ -54,7 +50,6 @@ def fetch_hs300_data():
 
 @st.cache_data(ttl=60)
 def fetch_hs300_realtime():
-    """拉取沪深300实时行情（新浪源），返回 (最新价, 涨跌幅)。"""
     try:
         df = ak.index_zh_spot_sina()
         row = df[df["代码"] == "sh000300"]
@@ -67,7 +62,6 @@ def fetch_hs300_realtime():
         return None, None
 
 
-# ============ 最外层两列，平级 ============
 left_col, right_col = st.columns(2, gap="medium")
 
 # ---------- 左列：黄金 ----------
@@ -102,17 +96,13 @@ with left_col:
         start_time = st.date_input(
             "起始日期",
             value=max(min_date, date(2025, 6, 1)),
-            min_value=min_date,
-            max_value=max_date,
-            key="gold_start",
+            min_value=min_date, max_value=max_date, key="gold_start",
         )
     with c2:
         end_time = st.date_input(
             "结束日期",
             value=max_date,
-            min_value=min_date,
-            max_value=max_date,
-            key="gold_end",
+            min_value=min_date, max_value=max_date, key="gold_end",
         )
 
     if start_time > end_time:
@@ -144,7 +134,6 @@ with left_col:
     )
     fig.update_yaxes(title_text="收盘价 (元/克)", secondary_y=False)
     fig.update_yaxes(title_text="成交量", secondary_y=True)
-
     st.plotly_chart(fig, use_container_width=True)
 
 
@@ -153,12 +142,12 @@ with right_col:
     st.subheader("沪深300")
 
     hs_price, hs_change = fetch_hs300_realtime()
-
     st.metric(
         label="沪深300 最新指数",
         value=f"{hs_price:.2f}" if hs_price is not None else "—",
         delta=f"{hs_change}%" if hs_change is not None else None,
     )
+    st.caption(" ")  # 占位，与左侧 caption 高度对齐
 
     hs300 = fetch_hs300_data()
 
@@ -179,6 +168,10 @@ with right_col:
             max_value=hs300["date"].max().date(),
             key="hs300_end",
         )
+
+    if hs_start > hs_end:
+        st.error("沪深300起始日期不能晚于结束日期")
+        st.stop()
 
     hs_plot = hs300[
         (hs300["date"] >= pd.Timestamp(hs_start)) &
@@ -205,5 +198,4 @@ with right_col:
     )
     fig_hs.update_yaxes(title_text="收盘价 (点)", secondary_y=False)
     fig_hs.update_yaxes(title_text="成交量", secondary_y=True)
-
     st.plotly_chart(fig_hs, use_container_width=True)
