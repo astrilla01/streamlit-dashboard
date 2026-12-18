@@ -6,12 +6,13 @@ from datetime import date
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-# 建议加上：宽屏布局，让左右并排更明显
+# 宽屏布局，让左右并排更明显
 st.set_page_config(layout="wide")
 
 
 @st.cache_data(ttl=60)
 def fetch_realtime_gold():
+    """拉取 Au99.99 当日分时实时价格。"""
     df = ak.spot_realtime_sge(symbol="Au99.99")
     df = df[["时间", "现价", "更新时间"]].copy()
     df["时间"] = pd.to_datetime(df["时间"], format="%H:%M:%S").dt.time
@@ -22,6 +23,7 @@ def fetch_realtime_gold():
 
 @st.cache_data(ttl="1d")
 def fetch_gold_hist():
+    """拉取并合并全量 Au99.99 数据，返回完整 DataFrame。"""
     df_hist = ak.spot_sge_report_js()
     hist = df_hist[df_hist["商品"] == "Au99.99"].copy()
     hist["日期"] = pd.to_datetime(hist["日期"])
@@ -42,6 +44,7 @@ def fetch_gold_hist():
 
 @st.cache_data(ttl="1d")
 def fetch_hs300_data():
+    """拉取沪深300历史日线数据。"""
     df = ak.index_zh_daily_sina(symbol="sh000300")
     df["date"] = pd.to_datetime(df["date"])
     df = df[["date", "close", "volume"]].dropna()
@@ -49,10 +52,25 @@ def fetch_hs300_data():
     return df
 
 
+@st.cache_data(ttl=60)
+def fetch_hs300_realtime():
+    """拉取沪深300实时行情（新浪源），返回 (最新价, 涨跌幅)。"""
+    try:
+        df = ak.index_zh_spot_sina()
+        row = df[df["代码"] == "sh000300"]
+        if row.empty:
+            return None, None
+        latest_price = float(row["最新价"].iloc[0])
+        latest_change = row["涨跌幅"].iloc[0]
+        return latest_price, latest_change
+    except Exception:
+        return None, None
+
+
 # ============ 最外层两列，平级 ============
 left_col, right_col = st.columns(2, gap="medium")
 
-# ---------- 左列 ----------
+# ---------- 左列：黄金 ----------
 with left_col:
     st.subheader("Au99.99")
 
@@ -127,12 +145,20 @@ with left_col:
     fig.update_yaxes(title_text="收盘价 (元/克)", secondary_y=False)
     fig.update_yaxes(title_text="成交量", secondary_y=True)
 
-    st.plotly_chart(fig, use_container_width=True)   # ← 关键：用这个
+    st.plotly_chart(fig, use_container_width=True)
 
 
-# ---------- 右列 ----------
+# ---------- 右列：沪深300 ----------
 with right_col:
     st.subheader("沪深300")
+
+    hs_price, hs_change = fetch_hs300_realtime()
+
+    st.metric(
+        label="沪深300 最新指数",
+        value=f"{hs_price:.2f}" if hs_price is not None else "—",
+        delta=f"{hs_change}%" if hs_change is not None else None,
+    )
 
     hs300 = fetch_hs300_data()
 
