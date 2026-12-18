@@ -9,6 +9,7 @@ from plotly.subplots import make_subplots
 st.set_page_config(layout="wide")
 
 
+# ==================== 数据获取函数 ====================
 @st.cache_data(ttl=60)
 def fetch_realtime_gold():
     df = ak.spot_realtime_sge(symbol="Au99.99")
@@ -39,6 +40,31 @@ def fetch_gold_hist():
     return merged
 
 
+@st.cache_data(ttl=60)
+def fetch_aluminum_realtime():
+    try:
+        df = ak.futures_zh_realtime_sina(symbol="铝")
+        if df.empty:
+            return None, None, None
+        df["volume"] = pd.to_numeric(df["volume"], errors="coerce")
+        df = df.dropna(subset=["trade", "volume"])
+        if df.empty:
+            return None, None, None
+        main = df.loc[df["volume"].idxmax()]
+        return float(main["trade"]), int(main["volume"]), float(main.get("changepercent", 0))
+    except Exception:
+        return None, None, None
+
+
+@st.cache_data(ttl="1d")
+def fetch_aluminum_hist():
+    df = ak.futures_zh_daily_sina(symbol="AL0")
+    df["date"] = pd.to_datetime(df["date"])
+    df = df[["date", "close", "volume"]].dropna()
+    df = df.sort_values("date").reset_index(drop=True)
+    return df
+
+
 @st.cache_data(ttl="1d")
 def fetch_hs300_data():
     df = ak.index_zh_daily_sina(symbol="sh000300")
@@ -55,19 +81,93 @@ def fetch_hs300_realtime():
         row = df[df["代码"] == "sh000300"]
         if row.empty:
             return None, None
-        latest_price = float(row["最新价"].iloc[0])
-        latest_change = row["涨跌幅"].iloc[0]
-        return latest_price, latest_change
+        return float(row["最新价"].iloc[0]), row["涨跌幅"].iloc[0]
     except Exception:
         return None, None
 
 
-left_col, right_col = st.columns(2, gap="medium")
+@st.cache_data(ttl="1d")
+def fetch_ndx_hist():
+    df = ak.index_us_daily_sina(symbol=".NDX")
+    df["date"] = pd.to_datetime(df["date"])
+    df = df[["date", "close", "volume"]].dropna()
+    df = df.sort_values("date").reset_index(drop=True)
+    return df
 
-# ---------- 左列：黄金 ----------
-with left_col:
+
+@st.cache_data(ttl=60)
+def fetch_ndx_realtime():
+    try:
+        df = ak.index_global_spot_em()
+        row = df[df["代码"] == "NDX"]
+        if row.empty:
+            return None, None
+        return float(row["最新价"].iloc[0]), float(row["涨跌幅"].iloc[0])
+    except Exception:
+        return None, None
+
+
+# ==================== 通用绘图函数 ====================
+def plot_dual_axis(df, date_col, price_col, vol_col, title, price_label, vol_label):
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(
+        go.Scatter(x=df[date_col], y=df[price_col], name="收盘价",
+                   mode="lines", line=dict(color="blue")),
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(x=df[date_col], y=df[vol_col], name="成交量",
+                   mode="lines", line=dict(color="red", dash="dot")),
+        secondary_y=True,
+    )
+    fig.update_layout(
+        title=title,
+        xaxis_title="日期",
+        xaxis=dict(type="date"),
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    fig.update_yaxes(title_text=price_label, secondary_y=False)
+    fig.update_yaxes(title_text=vol_label, secondary_y=True)
+    return fig
+
+
+def render_asset_block(prefix, hist_df, date_col, price_col, vol_col,
+                       title, price_label, vol_label, default_start):
+    """渲染一个资产的日期选择 + 双轴图"""
+    min_date = hist_df[date_col].min().date()
+    max_date = hist_df[date_col].max().date()
+    c1, c2 = st.columns(2)
+    with c1:
+        start = st.date_input(
+            f"{prefix}起始日期",
+            value=max(min_date, default_start),
+            min_value=min_date, max_value=max_date,
+            key=f"{prefix}_start",
+        )
+    with c2:
+        end = st.date_input(
+            f"{prefix}结束日期",
+            value=max_date,
+            min_value=min_date, max_value=max_date,
+            key=f"{prefix}_end",
+        )
+    if start > end:
+        st.error(f"{prefix}起始日期不能晚于结束日期")
+        return
+    plot_df = hist_df[
+        (hist_df[date_col] >= pd.Timestamp(start)) &
+        (hist_df[date_col] <= pd.Timestamp(end))
+    ].copy()
+    fig = plot_dual_axis(plot_df, date_col, price_col, vol_col,
+                         title, price_label, vol_label)
+    st.plotly_chart(fig, width="stretch")
+
+# ==================== 第一行：左黄金 / 右沪铝 ====================
+row1_left, row1_right = st.columns(2, gap="medium")
+
+with row1_left:
     st.subheader("Au99.99")
-
     rt_df = fetch_realtime_gold()
     if rt_df.empty:
         st.warning("当前无实时行情数据（可能为非交易时段）")
@@ -75,7 +175,6 @@ with left_col:
     else:
         latest_price = rt_df["现价"].iloc[-1]
         latest_time = rt_df["更新时间"].iloc[-1]
-
     st.metric(
         label="Au99.99 最新现价（元/克）",
         value=f"{latest_price:.2f}" if latest_price is not None else "—",
@@ -85,117 +184,67 @@ with left_col:
 
     merged = fetch_gold_hist()
     if merged.empty:
-        st.error("未获取到数据")
-        st.stop()
+        st.error("未获取到黄金数据")
+    else:
+        render_asset_block("黄金", merged, "日期", "收盘价", "成交量",
+                           "Au99.99 价格与成交量双轴图", "收盘价 (元/克)", "成交量",
+                           date(2026, 6, 1))
 
-    min_date = merged["日期"].min().date()
-    max_date = merged["日期"].max().date()
-
-    c1, c2 = st.columns(2)
-    with c1:
-        start_time = st.date_input(
-            "起始日期",
-            value=max(min_date, date(2025, 6, 1)),
-            min_value=min_date, max_value=max_date, key="gold_start",
-        )
-    with c2:
-        end_time = st.date_input(
-            "结束日期",
-            value=max_date,
-            min_value=min_date, max_value=max_date, key="gold_end",
-        )
-
-    if start_time > end_time:
-        st.error("起始日期不能晚于结束日期")
-        st.stop()
-
-    plot_df = merged[
-        (merged["日期"] >= pd.Timestamp(start_time)) &
-        (merged["日期"] <= pd.Timestamp(end_time))
-    ].copy()
-
-    fig = make_subplots(specs=[[{"secondary_y": True}]])
-    fig.add_trace(
-        go.Scatter(x=plot_df["日期"], y=plot_df["收盘价"], name="收盘价",
-                   mode="lines", line=dict(color="blue")),
-        secondary_y=False,
+with row1_right:
+    st.subheader("沪铝（主力连续）")
+    al_price, al_vol, al_chg = fetch_aluminum_realtime()
+    st.metric(
+        label="沪铝最新价（元/吨）",
+        value=f"{al_price:.0f}" if al_price is not None else "—",
+        delta=f"{al_chg:.2f}%" if al_chg is not None else None,
     )
-    fig.add_trace(
-        go.Scatter(x=plot_df["日期"], y=plot_df["成交量"], name="成交量",
-                   mode="lines", line=dict(color="red", dash="dot")),
-        secondary_y=True,
-    )
-    fig.update_layout(
-        title="Au99.99 价格与成交量双轴图",
-        xaxis_title="日期",
-        xaxis=dict(type="date"),
-        hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-    )
-    fig.update_yaxes(title_text="收盘价 (元/克)", secondary_y=False)
-    fig.update_yaxes(title_text="成交量", secondary_y=True)
-    st.plotly_chart(fig, use_container_width=True)
+    st.caption(f"实时成交量：{al_vol:,}" if al_vol is not None else "实时数据暂不可用")
 
+    al_hist = fetch_aluminum_hist()
+    if al_hist.empty:
+        st.error("未获取到沪铝历史数据")
+    else:
+        render_asset_block("沪铝", al_hist, "date", "close", "volume",
+                           "沪铝 价格与成交量双轴图", "收盘价 (元/吨)", "成交量 (手)",
+                           date(2026, 6, 1))
 
-# ---------- 右列：沪深300 ----------
-with right_col:
+st.divider()
+
+# ==================== 第二行：左沪深300 / 右纳斯达克100 ====================
+row2_left, row2_right = st.columns(2, gap="medium")
+
+with row2_left:
     st.subheader("沪深300")
-
     hs_price, hs_change = fetch_hs300_realtime()
     st.metric(
         label="沪深300 最新指数",
         value=f"{hs_price:.2f}" if hs_price is not None else "—",
         delta=f"{hs_change}%" if hs_change is not None else None,
     )
-    st.caption(" ")  # 占位，与左侧 caption 高度对齐
+    st.caption(" ")
 
     hs300 = fetch_hs300_data()
+    if hs300.empty:
+        st.error("未获取到沪深300数据")
+    else:
+        render_asset_block("沪深300", hs300, "date", "close", "volume",
+                           "沪深300 指数与成交量双轴图", "收盘价 (点)", "成交量",
+                           date(2026, 6, 1))
 
-    h1, h2 = st.columns(2)
-    with h1:
-        hs_start = st.date_input(
-            "沪深300起始日期",
-            value=max(hs300["date"].min().date(), date(2025, 6, 1)),
-            min_value=hs300["date"].min().date(),
-            max_value=hs300["date"].max().date(),
-            key="hs300_start",
-        )
-    with h2:
-        hs_end = st.date_input(
-            "沪深300结束日期",
-            value=hs300["date"].max().date(),
-            min_value=hs300["date"].min().date(),
-            max_value=hs300["date"].max().date(),
-            key="hs300_end",
-        )
-
-    if hs_start > hs_end:
-        st.error("沪深300起始日期不能晚于结束日期")
-        st.stop()
-
-    hs_plot = hs300[
-        (hs300["date"] >= pd.Timestamp(hs_start)) &
-        (hs300["date"] <= pd.Timestamp(hs_end))
-    ].copy()
-
-    fig_hs = make_subplots(specs=[[{"secondary_y": True}]])
-    fig_hs.add_trace(
-        go.Scatter(x=hs_plot["date"], y=hs_plot["close"], name="收盘价",
-                   mode="lines", line=dict(color="blue")),
-        secondary_y=False,
+with row2_right:
+    st.subheader("纳斯达克100")
+    ndx_price, ndx_chg = fetch_ndx_realtime()
+    st.metric(
+        label="纳斯达克100 最新指数",
+        value=f"{ndx_price:.2f}" if ndx_price is not None else "—",
+        delta=f"{ndx_chg:.2f}%" if ndx_chg is not None else None,
     )
-    fig_hs.add_trace(
-        go.Scatter(x=hs_plot["date"], y=hs_plot["volume"], name="成交量",
-                   mode="lines", line=dict(color="red", dash="dot")),
-        secondary_y=True,
-    )
-    fig_hs.update_layout(
-        title="沪深300 指数与成交量双轴图",
-        xaxis_title="日期",
-        xaxis=dict(type="date"),
-        hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-    )
-    fig_hs.update_yaxes(title_text="收盘价 (点)", secondary_y=False)
-    fig_hs.update_yaxes(title_text="成交量", secondary_y=True)
-    st.plotly_chart(fig_hs, use_container_width=True)
+    st.caption("实时行情可能延迟")
+
+    ndx_hist = fetch_ndx_hist()
+    if ndx_hist.empty:
+        st.error("未获取到纳斯达克100历史数据")
+    else:
+        render_asset_block("纳指", ndx_hist, "date", "close", "volume",
+                           "纳斯达克100 指数与成交量双轴图", "收盘价 (点)", "成交量",
+                           date(2026, 6, 1))
