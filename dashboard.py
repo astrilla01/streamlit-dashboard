@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import numpy as np
 import akshare as ak
 from datetime import date
 
@@ -107,8 +108,79 @@ def fetch_ndx_realtime():
         return None, None
 
 
+# ==================== 趋势辅助线检测 ====================
+def _line_value(x0, y0, x1, y1, x):
+    """线性插值：在 x0..x1 上求直线 y 值"""
+    if x1 == x0:
+        return y0
+    return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+
+
+def detect_uptrend_line(df, date_col, price_col):
+    """
+    上行趋势辅助线：
+    以区间最低点为起点，向右上方连接最高高点前的某一低点，
+    且两低点之间直线不穿越任何价位。
+    返回 (x0, y0, x1, y1) 或 None
+    """
+    if df.empty or len(df) < 3:
+        return None
+    d = df.reset_index(drop=True)
+    y = d[price_col].to_numpy(dtype=float)
+    x = np.arange(len(d), dtype=float)
+
+    i_low0 = int(np.argmin(y))
+    if i_low0 >= len(d) - 1:
+        return None
+    seg = y[i_low0:]
+    i_high = i_low0 + int(np.argmax(seg))
+    if i_high <= i_low0:
+        return None
+
+    for i_l1 in range(i_high - 1, i_low0, -1):
+        if y[i_l1] <= y[i_low0]:
+            continue
+        xs = x[i_low0:i_l1 + 1]
+        line_vals = _line_value(x[i_low0], y[i_low0], x[i_l1], y[i_l1], xs)
+        if np.all(y[i_low0:i_l1 + 1] >= line_vals - 1e-9):
+            return (x[i_low0], y[i_low0], x[i_l1], y[i_l1])
+    return None
+
+
+def detect_downtrend_line(df, date_col, price_col):
+    """
+    下行趋势辅助线：
+    以区间最高高点为起点，向右下方连接最低低点前的某一高点，
+    且两高点之间直线不穿越任何价位。
+    返回 (x0, y0, x1, y1) 或 None
+    """
+    if df.empty or len(df) < 3:
+        return None
+    d = df.reset_index(drop=True)
+    y = d[price_col].to_numpy(dtype=float)
+    x = np.arange(len(d), dtype=float)
+
+    i_high0 = int(np.argmax(y))
+    if i_high0 >= len(d) - 1:
+        return None
+    seg = y[i_high0:]
+    i_low = i_high0 + int(np.argmin(seg))
+    if i_low <= i_high0:
+        return None
+
+    for i_h1 in range(i_low - 1, i_high0, -1):
+        if y[i_h1] >= y[i_high0]:
+            continue
+        xs = x[i_high0:i_h1 + 1]
+        line_vals = _line_value(x[i_high0], y[i_high0], x[i_h1], y[i_h1], xs)
+        if np.all(y[i_high0:i_h1 + 1] <= line_vals + 1e-9):
+            return (x[i_high0], y[i_high0], x[i_h1], y[i_h1])
+    return None
+
+
 # ==================== 通用绘图函数 ====================
-def plot_dual_axis(df, date_col, price_col, vol_col, title, price_label, vol_label):
+def plot_dual_axis(df, date_col, price_col, vol_col, title, price_label, vol_label,
+                   uptrend=None, downtrend=None):
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     fig.add_trace(
         go.Scatter(x=df[date_col], y=df[price_col], name="收盘价",
@@ -120,6 +192,29 @@ def plot_dual_axis(df, date_col, price_col, vol_col, title, price_label, vol_lab
                    mode="lines", line=dict(color="red", dash="dot")),
         secondary_y=True,
     )
+
+    dates = df[date_col].reset_index(drop=True)
+
+    def _add_line(coords, name, color):
+        if coords is None:
+            return
+        x0, y0, x1, y1 = coords
+        d0 = dates.iloc[int(round(x0))]
+        d1 = dates.iloc[int(round(x1))]
+        fig.add_trace(
+            go.Scatter(
+                x=[d0, d1], y=[y0, y1],
+                mode="lines",
+                name=name,
+                line=dict(color=color, width=2, dash="dash"),
+                hoverinfo="skip",
+            ),
+            secondary_y=False,
+        )
+
+    _add_line(uptrend, "上行趋势辅助线", "green")
+    _add_line(downtrend, "下行趋势辅助线", "orange")
+
     fig.update_layout(
         title=title,
         xaxis_title="日期",
@@ -159,9 +254,20 @@ def render_asset_block(prefix, hist_df, date_col, price_col, vol_col,
         (hist_df[date_col] >= pd.Timestamp(start)) &
         (hist_df[date_col] <= pd.Timestamp(end))
     ].copy()
+
+    uptrend = detect_uptrend_line(plot_df, date_col, price_col)
+    downtrend = detect_downtrend_line(plot_df, date_col, price_col)
+
     fig = plot_dual_axis(plot_df, date_col, price_col, vol_col,
-                         title, price_label, vol_label)
+                         title, price_label, vol_label,
+                         uptrend=uptrend, downtrend=downtrend)
     st.plotly_chart(fig, width="stretch")
+
+    if uptrend is None:
+        st.caption("⚠️ 当前区间未找到满足条件的上行趋势辅助线")
+    if downtrend is None:
+        st.caption("⚠️ 当前区间未找到满足条件的下行趋势辅助线")
+
 
 # ==================== 第一行：左黄金 / 右沪铝 ====================
 row1_left, row1_right = st.columns(2, gap="medium")
